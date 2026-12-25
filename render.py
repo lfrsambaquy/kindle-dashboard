@@ -30,7 +30,7 @@ class WeatherError(Exception):
 def clean_key(raw):
     """Accept the bare key, or a whole request address pasted by mistake."""
     m = re.search(r"key=([^&\s\"']+)", raw)
-    return m.group(1) if m else raw.strip().strip("\"'").strip()
+    return m.group(1) if m else raw.split("&")[0].strip().strip("\"'").strip()
 
 
 def get(name, url, params):
