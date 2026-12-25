@@ -1,5 +1,5 @@
 """News, markets and shopping list. Every function returns None or an empty list when its source fails."""
-import csv, html, io, json, os, re, urllib.request
+import html, json, re, urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -13,7 +13,6 @@ def download(name, url):
         with urllib.request.urlopen(req, timeout=20) as r:
             return r.read()
     except OSError as e:
-        # The address is not printed: the shopping list's is private.
         print(f"::warning::{name} failed: {getattr(e, 'code', '') or type(e).__name__}")
 
 
@@ -88,15 +87,5 @@ def markets(cfg):
                 ibov=[x for x in ibov if x[2] > 0], ibov_day=last, nyse=nyse, nyse_day=nyse_day)
 
 
-def shopping(fallback):
-    """Column A of the Google Sheet published as CSV (secret SHOPPING_SHEET_URL), else shopping.txt."""
-    url = os.environ.get("SHOPPING_SHEET_URL", "").strip()
-    raw = download("Shopping sheet", url) if url.startswith("https://docs.google.com/") else None
-    if raw is not None:
-        text = raw.decode("utf-8", "replace")
-        if not text.lstrip().startswith("<"):
-            rows = [r[0].strip() for r in csv.reader(io.StringIO(text)) if r and r[0].strip()]
-            print(f"{len(rows)} rows from the shopping sheet")
-            return [r for i, r in enumerate(rows) if i or r.lower() not in ("shopping list", "shopping", "item", "items", "lista", "compras")]
-        print("::warning::Shopping sheet: got a web page, not CSV. Publish it to the web as CSV.")
-    return [s.strip() for s in fallback.read_text().splitlines() if s.strip()]
+def shopping(path):
+    return [s.strip() for s in path.read_text().splitlines() if s.strip()] if path.exists() else []

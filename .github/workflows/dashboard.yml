@@ -6,9 +6,14 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      shopping:
+        description: Sent by the iPhone Shortcut. Leave empty when running by hand.
+        required: false
+        default: ""
 
 permissions:
-  contents: read
+  contents: write   # to save the shopping list
   pages: write
   id-token: write
 
@@ -25,6 +30,20 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: main   # the newest version, also when runs were waiting in line
+      - name: Save the shopping list from the iPhone
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SHOPPING: ${{ inputs.shopping }}
+        run: |
+          python3 save_list.py
+          if ! git diff --quiet -- shopping.txt; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -qm "Update shopping list" -- shopping.txt
+            git push -q
+          fi
       - name: Install Pillow and fonts
         run: |
           sudo apt-get update -q
@@ -33,7 +52,6 @@ jobs:
       - run: python3 build.py
         env:
           WEATHERAPI_KEY: ${{ secrets.WEATHERAPI_KEY }}
-          SHOPPING_SHEET_URL: ${{ secrets.SHOPPING_SHEET_URL }}
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

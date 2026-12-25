@@ -4,8 +4,9 @@ A family screen for a Kindle's web browser. Home has the weather in brief, five 
 The buttons open Weather, News, Markets, the team and the shopping list. GitHub Actions rebuilds everything about
 once an hour and publishes it with GitHub Pages, which is public.
 
-- Shopping list: column A of a Google Sheet published as CSV, whose address goes in the `SHOPPING_SHEET_URL`
-  repository secret. Without it, `shopping.txt` is used. Ticks are kept only on the device where they were tapped.
+- Shopping list: an iPhone Shortcut sends the open items of a Reminders list to the workflow (input `shopping`:
+  a line saying `LIST`, then one item per line), which saves them in `shopping.txt`. Ticks are kept only on the
+  device where they were tapped.
 - `config.json`: city, coordinates, temperature (°C) for the cold alert, team and its competitions on ESPN,
   news feeds (`skip` drops headlines with those words), and the Ibovespa shares. B3 changes that list in January, May and September.
 - `matches.txt`: used if ESPN fails, and for the possible days of matches without a confirmed date.
