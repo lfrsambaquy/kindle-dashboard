@@ -1,10 +1,4 @@
 Milk
 Eggs
 Bread
-Coffee
-Bananas
-Tomatoes
-Rice
-Olive oil
-Chicken
-Dish soap
+Café
