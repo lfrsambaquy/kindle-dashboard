@@ -4,7 +4,7 @@
   python3 render.py            live weather: WeatherAPI.com if WEATHERAPI_KEY is set, else Open-Meteo
   python3 render.py --sample   made-up weather, no network
 """
-import json, os, sys, urllib.error, urllib.parse, urllib.request
+import json, os, re, sys, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
@@ -23,27 +23,45 @@ def sample():
                 hours=[(now + timedelta(hours=i), p) for i, p in enumerate(rain)])
 
 
+class WeatherError(Exception):
+    pass
+
+
+def clean_key(raw):
+    """Accept the bare key, or a whole request address pasted by mistake."""
+    m = re.search(r"key=([^&\s\"']+)", raw)
+    return m.group(1) if m else raw.strip().strip("\"'").strip()
+
+
 def get(name, url, params):
     # Never print the URL: it can contain the API key.
     try:
         with urllib.request.urlopen(url + "?" + urllib.parse.urlencode(params), timeout=30) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
-        sys.exit(f"{name} refused the request: HTTP {e.code} {e.read(300).decode(errors='replace')}")
+        raise WeatherError(f"{name} refused the request: HTTP {e.code} {e.read(300).decode(errors='replace')}")
     except OSError as e:
-        sys.exit(f"Could not reach {name}: {e}")
+        raise WeatherError(f"Could not reach {name}: {e}")
 
 
 def fetch(cfg):
     lat, lon = cfg["latitude"], cfg["longitude"]
-    key = os.environ.get("WEATHERAPI_KEY", "").strip()
+    key = clean_key(os.environ.get("WEATHERAPI_KEY", ""))
     if key:
-        return parse_weatherapi(get("WeatherAPI.com", "https://api.weatherapi.com/v1/forecast.json",
-                                    dict(key=key, q=f"{lat},{lon}", days=3)))
-    return parse(get("Open-Meteo", "https://api.open-meteo.com/v1/forecast", dict(
+        try:
+            w = parse_weatherapi(get("WeatherAPI.com", "https://api.weatherapi.com/v1/forecast.json",
+                                     dict(key=key, q=f"{lat},{lon}", days=3)))
+            print("Weather from WeatherAPI.com")
+            return w
+        except WeatherError as e:
+            # "::warning::" shows this on the GitHub run page.
+            print(f"::warning::{e} (key has {len(key)} characters). Using Open-Meteo instead.")
+    w = parse(get("Open-Meteo", "https://api.open-meteo.com/v1/forecast", dict(
         latitude=lat, longitude=lon, timezone="auto", forecast_days=2, temperature_unit="celsius",
         current="temperature_2m,weather_code", hourly="precipitation_probability",
         daily="temperature_2m_max,temperature_2m_min")))
+    print("Weather from Open-Meteo")
+    return w
 
 
 def wmo(code):
@@ -192,4 +210,8 @@ def render(cfg, w, items):
 if __name__ == "__main__":
     cfg = json.loads((HERE / "config.json").read_text())
     items = [s.strip() for s in (HERE / "shopping.txt").read_text().splitlines() if s.strip()]
-    render(cfg, sample() if "--sample" in sys.argv else fetch(cfg), items).save(HERE / "dashboard.png", optimize=True)
+    try:
+        weather = sample() if "--sample" in sys.argv else fetch(cfg)
+    except WeatherError as e:
+        sys.exit(str(e))
+    render(cfg, weather, items).save(HERE / "dashboard.png", optimize=True)
