@@ -1,0 +1,9 @@
+# Juventude fixtures: date time | opponent | home or away | competition
+# Undecided day: 2027-01-09/10. Undecided time: leave it out.
+2027-01-09/10 | Guarany de Bagé | away | Gauchão
+2027-01-13/14 | São José | home | Gauchão
+2027-01-16/17 | Passo Fundo | home | Gauchão
+2027-01-20/21 | Caxias | away | Gauchão
+2027-01-23/24 | Monsoon | away | Gauchão
+2027-01-27/28 | Atlético-MG | away | Brasileirão
+2027-01-30/31 | Grêmio | home | Gauchão

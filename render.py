@@ -147,6 +147,35 @@ def describe(code):
     return "Rain", "rain"
 
 
+def next_match(lines, team, now):
+    """First match not yet over in matches.txt -> (teams, when), else None."""
+    found = []
+    for raw in lines:
+        if not raw.strip() or raw.lstrip().startswith("#"): continue
+        try:
+            when, rival, side, cup = [x.strip() for x in raw.split("|")]
+            m = re.fullmatch(r"(\d{4}-\d\d-\d\d)(?:/(\d\d?))?(?: (\d\d:\d\d))?", when)
+            first = last = datetime.strptime(m[1], "%Y-%m-%d").date()
+            if m[2]:
+                while last.day != int(m[2]):
+                    last += timedelta(days=1)
+                    if (last - first).days > 7: raise ValueError("bad day range")
+            if side not in ("home", "away"): raise ValueError("needs home or away")
+            found.append((first, last, m[3], rival, side, cup))
+        except (ValueError, TypeError) as e:
+            print(f"::warning::Ignored a line in matches.txt: {raw.strip()} ({e})")
+    found = sorted((f for f in found if f[1] >= now.date()), key=lambda f: (f[0], f[2] or ""))
+    if not found: return None
+    first, last, time, rival, side, cup = found[0]
+    gap = (first - now.date()).days
+    if first != last:
+        day = f"{first.day} or {last.day} {last:%B}" if first.month == last.month else f"{first.day} {first:%b} or {last.day} {last:%b}"
+    else:
+        day = "Today" if gap == 0 else "Tomorrow" if gap == 1 else f"{first:%A}, {first.day} {first:%B}"
+    teams = f"{team} x {rival}" if side == "home" else f"{rival} x {team}"
+    return teams, f"{cup}: {day}, {time or 'time to be confirmed'}"
+
+
 def draw_icon(kind, size):
     """Weather icon as a square mask-like image: drawn large, then reduced."""
     import math
@@ -184,7 +213,7 @@ def draw_icon(kind, size):
     return img.resize((size, size), Image.LANCZOS)
 
 
-def render(cfg, w, items):
+def render(cfg, w, items, match=None):
     # Draw on a 758x1024 grid at 2x, then resize to the panel for smooth edges.
     W, H, S = 758, 1024, 2
     img = Image.new("L", (W * S, H * S), WHITE)
@@ -248,7 +277,7 @@ def render(cfg, w, items):
     text(L, y + 38, "Chance of rain", 26, True)
     peak = max(hours, key=lambda h: h[1])
     text(R, y + 38, f"Up to {peak[1]}% around {peak[0]:%H}:00" if peak[1] >= 20 else "Unlikely", 24, anchor="rs")
-    top, base = y + 72, 690
+    top, base = y + 72, 626 if match else 690
     slot = (R - L) / len(hours)
     for i, (t, p, _) in enumerate(hours):
         x = L + i * slot
@@ -258,6 +287,10 @@ def render(cfg, w, items):
         text(x + slot / 2, base - h - 7, f"{p}", 18, p >= 50, anchor="ms")
         text(x + slot / 2, base + 26, f"{t:%H}h", 20, fill=DARK, anchor="ms")
     line(L, base, R, base, 2)
+    if match:
+        line(L, 664, R, 664, 2, MID)
+        text(L, 694, fit(match[0], 25, R - L, True), 25, True)
+        text(L, 723, fit(match[1], 22, R - L), 22)
     line(L, 736, R, 736, 2, MID)
 
     # Shopping list, two columns of four
@@ -285,4 +318,6 @@ if __name__ == "__main__":
         weather = sample() if "--sample" in sys.argv else fetch(cfg)
     except WeatherError as e:
         sys.exit(str(e))
-    render(cfg, weather, items).save(HERE / "dashboard.png", optimize=True)
+    matches = HERE / "matches.txt"
+    match = next_match(matches.read_text().splitlines(), cfg.get("team", ""), weather["now"]) if matches.exists() else None
+    render(cfg, weather, items, match).save(HERE / "dashboard.png", optimize=True)
