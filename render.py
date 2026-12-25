@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Render the Kindle dashboard to a grayscale PNG.
-
-  python3 render.py            live weather: WeatherAPI.com if WEATHERAPI_KEY is set, else Open-Meteo
-  python3 render.py --sample   made-up weather, no network
-"""
+"""Data and drawings for the Kindle dashboard. build.py turns them into the web pages."""
 import json, os, re, sys, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -132,12 +128,42 @@ def tip(w):
     return "No rain expected in the next 12 hours"
 
 
+def clothes(high, low):
+    if high >= 26: return "light clothes" if low >= 15 else "light clothes, jacket early"
+    if high >= 19: return "light jacket"
+    if high >= 12: return "warm jacket"
+    return "heavy coat"
+
+
+def briefing(w):
+    """Two lines that depend on the hour: today in the morning, now in the daytime, tomorrow in the evening."""
+    now = w["now"]
+    if 11 <= now.hour < 18:
+        later = next((h for h in w["hours"] if h[0].hour == 20), None)
+        return tip(w), f"At 20:00: {later[2]}°C, {later[1]}% chance of rain" if later else ""
+    i = 1 if now.hour >= 18 and len(w["days"]) > 1 else 0
+    day, _, high, low, rain = w["days"][i]
+    likely = [h for h in w["hours"] if h[0].date() == day.date() and h[0].hour >= 6 and h[1] >= 50]
+    if likely: umbrella = f"Umbrella: rain likely from {likely[0][0]:%H}:00"
+    elif rain >= 50: umbrella = f"Keep an umbrella handy: {rain}% chance of rain"
+    else: umbrella = "No umbrella needed"
+    return f"{'Tomorrow' if i else 'Today'}: {high}° / {low}°, {clothes(high, low)}", umbrella
+
+
+def match_alert(team, matches, now):
+    """Match today, or tomorrow once it is evening. Only for matches with a confirmed day."""
+    for first, last, time, side, rival in matches:
+        gap = (first - now.date()).days
+        if first == last and (gap == 0 or gap == 1 and now.hour >= 18):
+            return f"{team} {'tomorrow' if gap else 'today'}{' ' + time if time else ''}: {rival} ({side})"
+
+
 def cold_alert(w, limit):
     """Text if the next 24 hours reach the limit (config.json: cold_alert_at), else None."""
     t, _, c = min(w["hours"], key=lambda h: h[2])
     if c > limit: return None
     extra = ", freezing" if c <= 0 else ", frost possible" if c <= 3 else ""
-    return f"Cold alert: {c}°C around {t:%H}:00{extra}"
+    return f"Cold: {c}°C around {t:%H}:00{extra}"
 
 
 def describe(code):
@@ -202,7 +228,30 @@ def next_matches(cfg, now, live=True):
         except (FetchError, KeyError, ValueError, IndexError) as e:
             print(f"::warning::ESPN fixtures failed ({e!r}). Using matches.txt instead.")
     found = [m for m in found if m[1] >= now.date()]
-    return sorted(found, key=lambda m: (m[0], m[2] or ""))[:2]
+    return sorted(found, key=lambda m: (m[0], m[2] or ""))[:5]
+
+
+def tables(cfg, year):
+    """[(competition, None or [(rank, team, played, points, is ours)])]; None: not started or not available."""
+    out = []
+    for name, league in cfg.get("tables", {}).items():
+        rows = None
+        try:
+            d = get("ESPN", f"https://site.api.espn.com/apis/v2/sports/soccer/{league}/standings", dict(season=year))
+            for group in d.get("children", []):
+                entries = group["standings"]["entries"]
+                if not any(str(e["team"]["id"]) == str(cfg["espn_team_id"]) for e in entries): continue
+                found = []
+                for e in entries:
+                    st = {x["name"]: x.get("displayValue") for x in e["stats"]}
+                    found.append((int(st["rank"]), e["team"]["displayName"], int(st["gamesPlayed"]), int(st["points"]),
+                                  str(e["team"]["id"]) == str(cfg["espn_team_id"])))
+                if any(r[2] for r in found): rows = sorted(found)
+                if len(d["children"]) > 1: name = f"{name}, {group['name']}"
+        except (FetchError, KeyError, ValueError, TypeError) as e:
+            print(f"::warning::ESPN table for {name} failed ({e!r})")
+        out.append((name, rows))
+    return out
 
 
 def match_day(first, last, now):
@@ -249,39 +298,52 @@ def draw_icon(kind, size):
     return img.resize((size, size), Image.LANCZOS)
 
 
-def render(cfg, w, matches=()):
-    # Draw on a 758x1024 grid at 2x, then resize to the panel for smooth edges.
-    W, H, S = 758, 1024, 2
-    img = Image.new("L", (W * S, H * S), WHITE)
-    d = ImageDraw.Draw(img)
-    reg, bold = next((f for f in FONTS if Path(f[0]).exists()), (None, None))
-    if not reg:
-        sys.exit("No font found: install fonts-dejavu-core")
+class Canvas:
+    """Drawing on a 758-wide grid at 2x, reduced at the end for smooth edges."""
+    W, S, L, R = 758, 2, 44, 714
 
-    def font(size, b=False): return ImageFont.truetype(bold if b else reg, size * S)
-    def text(x, y, s, size, b=False, fill=BLACK, anchor="ls"):
-        d.text((x * S, y * S), s, font=font(size, b), fill=fill, anchor=anchor)
-    def fit(s, size, width, b=False):
-        f = font(size, b)
-        if f.getlength(s) <= width * S: return s
-        while s and f.getlength(s + "…") > width * S: s = s[:-1]
+    def __init__(self, height):
+        self.H = height
+        self.img = Image.new("L", (self.W * self.S, height * self.S), WHITE)
+        self.d = ImageDraw.Draw(self.img)
+        self.fonts = next((f for f in FONTS if Path(f[0]).exists()), None)
+        if not self.fonts: sys.exit("No font found: install fonts-dejavu-core")
+
+    def font(self, size, b=False): return ImageFont.truetype(self.fonts[b], size * self.S)
+    def text(self, x, y, s, size, b=False, fill=BLACK, anchor="ls"):
+        self.d.text((x * self.S, y * self.S), s, font=self.font(size, b), fill=fill, anchor=anchor)
+    def fit(self, s, size, width, b=False):
+        f = self.font(size, b)
+        if f.getlength(s) <= width * self.S: return s
+        while s and f.getlength(s + "…") > width * self.S: s = s[:-1]
         return s.rstrip() + "…"
-    def line(x1, y1, x2, y2, width=2, fill=BLACK):
-        d.line([x1 * S, y1 * S, x2 * S, y2 * S], fill=fill, width=width * S)
-    def icon(kind, cx, cy, size):
-        img.paste(draw_icon(kind, size * S), (int((cx - size / 2) * S), int((cy - size / 2) * S)))
-    def band(y, s, inverted=False):
-        d.rounded_rectangle([L * S, y * S, R * S, (y + 50) * S], radius=8 * S,
-                            fill=BLACK if inverted else WHITE, outline=BLACK, width=2 * S)
-        text(L + 16, y + 35, fit(s, 27, R - L - 32, True), 27, True, fill=WHITE if inverted else BLACK)
+    def line(self, x1, y1, x2, y2, width=2, fill=BLACK):
+        self.d.line([v * self.S for v in (x1, y1, x2, y2)], fill=fill, width=width * self.S)
+    def box(self, x1, y1, x2, y2, **k):
+        self.d.rectangle([v * self.S for v in (x1, y1, x2, y2)], **k)
+    def icon(self, kind, cx, cy, size):
+        self.img.paste(draw_icon(kind, size * self.S), (int((cx - size / 2) * self.S), int((cy - size / 2) * self.S)))
+    def band(self, y, lines, inverted=False):
+        h = 14 + 36 * len(lines)
+        self.d.rounded_rectangle([v * self.S for v in (self.L, y, self.R, y + h)], radius=8 * self.S,
+                                 fill=BLACK if inverted else WHITE, outline=BLACK, width=2 * self.S)
+        for i, s in enumerate(lines):
+            self.text(self.L + 16, y + 35 + i * 36, self.fit(s, 27, self.R - self.L - 32, i == 0), 27, i == 0,
+                      fill=WHITE if inverted else BLACK)
+        return y + h + 8
+    def header(self, title, now):
+        self.text(self.L, 64, title, 32, True)
+        self.text(self.R, 64, f"Updated {now:%H:%M}", 22, fill=DARK, anchor="rs")
+        self.line(self.L, 84, self.R, 84, 3)
+    def output(self, width):
+        return self.img.resize((width, round(width * self.H / self.W)), Image.LANCZOS)
 
-    L, R = 44, W - 44
-    now, alert = w["now"], cold_alert(w, cfg.get("cold_alert_at", 5))
 
-    # Header
-    text(L, 64, f"{now:%A}, {now.day} {now:%B}", 32, True)
-    text(R, 64, fit(cfg["city"], 24, 230), 24, fill=DARK, anchor="rs")
-    line(L, 84, R, 84, 3)
+def render_home(cfg, w, matches=()):
+    c = Canvas(840)
+    d, S, L, R, text, line, icon = c.d, c.S, c.L, c.R, c.text, c.line, c.icon
+    now = w["now"]
+    c.header(f"{now:%A}, {now.day} {now:%B}", now)
 
     # Now
     label, kind = describe(w["code"])
@@ -290,12 +352,10 @@ def render(cfg, w, matches=()):
     text(L, 290, f"Wind {w['wind']} km/h {w['wind_dir']}   Humidity {w['humidity']}%", 28)
     icon(kind, R - 84, 172, 168)
 
-    # Tip, and the cold alert in white on black when there is one
-    band(312, tip(w))
-    y = 370
-    if alert:
-        band(y, alert, inverted=True)
-        y += 58
+    # Briefing, then alerts in white on black when there are any
+    y = c.band(308, [x for x in briefing(w) if x])
+    for alert in (cold_alert(w, cfg.get("cold_alert_at", 5)), match_alert(cfg["team"], matches, now)):
+        if alert: y = c.band(y, [alert], inverted=True)
 
     # Three days
     col = (R - L) / 3
@@ -309,12 +369,12 @@ def render(cfg, w, matches=()):
     y += 138
     line(L, y, R, y, 2, MID)
 
-    # Rain probability: the chart fills the space down to the matches
+    # Rain probability: the chart fills the space that is left
     hours = w["hours"][:HOURS]
     text(L, y + 40, "Chance of rain", 28, True)
     peak = max(hours, key=lambda h: h[1])
     text(R, y + 40, f"Up to {peak[1]}% around {peak[0]:%H}:00" if peak[1] >= 20 else "Unlikely", 26, anchor="rs")
-    top, base = y + 78, 756 if matches else 930
+    top, base = y + 78, 796
     slot = (R - L) / len(hours)
     for i, (t, p, *_) in enumerate(hours):
         x = L + i * slot
@@ -325,25 +385,40 @@ def render(cfg, w, matches=()):
         text(x + slot / 2, base + 28, f"{t:%H}h", 23, fill=DARK, anchor="ms")
     line(L, base, R, base, 2)
 
-    # Next matches
-    if matches:
-        line(L, 802, R, 802, 2, MID)
-        text(L, 842, f"{cfg['team']}: next matches", 28, True)
-        for i, (first, last, time, side, rival) in enumerate(matches):
-            my = 884 + i * 70
-            text(L, my, side.capitalize(), 28)
-            text(L + 104, my, fit(rival, 28, R - L - 104, True), 28, True)
-            text(L + 104, my + 31, f"{match_day(first, last, now)}, {time or 'time to confirm'}", 25)
-
-    text(R, 1010, f"Updated {now:%H:%M}", 18, fill=DARK, anchor="rs")
-    return img.resize((cfg["width"], cfg["height"]), Image.LANCZOS)
+    return c.output(cfg["width"])
 
 
-if __name__ == "__main__":
-    cfg = json.loads((HERE / "config.json").read_text())
-    try:
-        weather = sample() if "--sample" in sys.argv else fetch(cfg)
-    except FetchError as e:
-        sys.exit(str(e))
-    matches = next_matches(cfg, weather["now"], live="--sample" not in sys.argv)
-    render(cfg, weather, matches).save(HERE / "dashboard.png", optimize=True)
+def ordinal(n):
+    return f"{n}{'th' if n % 100 in (11, 12, 13) else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def render_team(cfg, now, matches, standings):
+    c = Canvas(840)
+    c.header(cfg["team"], now)
+    c.text(c.L, 126, "Next matches", 28, True)
+    for i, (first, last, time, side, rival) in enumerate(matches[:4]):
+        y = 168 + i * 72
+        c.text(c.L, y, side.capitalize(), 28)
+        c.text(c.L + 104, y, c.fit(rival, 28, c.R - c.L - 104, True), 28, True)
+        c.text(c.L + 104, y + 32, f"{match_day(first, last, now)}, {time or 'time to confirm'}", 25)
+    if not matches: c.text(c.L, 168, "No matches scheduled", 28)
+    y = 168 + 72 * max(1, len(matches[:4])) - 14
+    for name, rows in standings:
+        c.line(c.L, y, c.R, y, 2, MID)
+        c.text(c.L, y + 40, c.fit(name, 28, 430, True), 28, True)
+        if not rows:
+            c.text(c.L, y + 76, "Table not available yet", 26, fill=DARK)
+            y += 98
+            continue
+        at = next(i for i, r in enumerate(rows) if r[4])
+        c.text(c.R, y + 40, f"{ordinal(rows[at][0])}, {rows[at][3]} pts", 28, True, anchor="rs")
+        # Our team with its neighbours
+        start = max(0, min(at - 1, len(rows) - 3))
+        for i, (rank, team, played, points, ours) in enumerate(rows[start:start + 3]):
+            ry = y + 76 + i * 34
+            c.text(c.L + 36, ry, str(rank), 25, ours, anchor="rs")
+            c.text(c.L + 52, ry, c.fit(team, 25, 380, ours), 25, ours)
+            c.text(c.R - 110, ry, f"{played} pld", 25, ours, anchor="rs")
+            c.text(c.R, ry, f"{points} pts", 25, ours, anchor="rs")
+        y += 166
+    return c.output(cfg["width"])

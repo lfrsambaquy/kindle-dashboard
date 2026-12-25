@@ -1,10 +1,11 @@
 # Kindle dashboard
 
-Weather, chance of rain and the next football matches, rendered as an e-ink friendly image.
-GitHub Actions rebuilds it hourly and publishes it with GitHub Pages.
+A family screen for a Kindle's web browser, with three pages: Home (weather and alerts), the team, and the shopping list.
+GitHub Actions rebuilds it about once an hour and publishes it with GitHub Pages.
 
-- Football: the next two matches come from ESPN's public feed (`espn_team_id` in `config.json`).
+- `shopping.txt`: one item per line. Saving a change rebuilds the pages. Ticks are kept only on the device where they were tapped.
+- `config.json`: city, coordinates, temperature (°C) for the cold alert, team and its competitions on ESPN.
 - `matches.txt`: used if ESPN fails, and for the possible days of matches without a confirmed date.
-- `config.json`: city, coordinates, image size, and the temperature (°C) that triggers the cold alert.
 - `WEATHERAPI_KEY` repository secret: weather from WeatherAPI.com. Without it, Open-Meteo is used.
-- Preview locally with made-up weather: `./build_site.sh --sample`, then open `site/index.html`.
+- Home changes with the hour: today until 11:00, now until 18:00, then tomorrow.
+- Preview with made-up weather: `python3 build.py --sample`, then open `site/index.html`.
