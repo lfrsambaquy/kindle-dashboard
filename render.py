@@ -328,7 +328,9 @@ class Canvas:
         self.d.rounded_rectangle([v * self.S for v in (self.L, y, self.R, y + h)], radius=8 * self.S,
                                  fill=BLACK if inverted else WHITE, outline=BLACK, width=2 * self.S)
         for i, s in enumerate(lines):
-            self.text(self.L + 16, y + 35 + i * 36, self.fit(s, 27, self.R - self.L - 32, i == 0), 27, i == 0,
+            room, size = self.R - self.L - 32, 27
+            while size > 20 and self.font(size, i == 0).getlength(s) > room * self.S: size -= 1
+            self.text(self.L + 16, y + 35 + i * 36, self.fit(s, size, room, i == 0), size, i == 0,
                       fill=WHITE if inverted else BLACK)
         return y + h + 8
     def header(self, title, now):
