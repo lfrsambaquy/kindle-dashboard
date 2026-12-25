@@ -12,15 +12,19 @@ from PIL import Image, ImageDraw, ImageFont
 HERE = Path(__file__).resolve().parent
 FONTS = [("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
          ("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf")]
-HOURS = 12
+HOURS = 12           # hours in the rain chart and looked at by the tip
+STORMS_NEARBY = -1   # not a WMO code: WeatherAPI's "thundery outbreaks possible"
 BLACK, DARK, MID, LIGHT, WHITE = 0, 70, 150, 210, 255
 
 
 def sample():
     now = datetime.now().replace(hour=9, minute=0, second=0, microsecond=0)
-    rain = [5, 10, 10, 20, 35, 60, 80, 75, 55, 30, 15, 10]
-    return dict(now=now, temp=22, code=2, high=27, low=17,
-                hours=[(now + timedelta(hours=i), p) for i, p in enumerate(rain)])
+    rain = [5, 10, 10, 20, 35, 60, 80, 75, 55, 30, 15, 10] + [5] * 12
+    temp = [22, 23, 25, 26, 27, 25, 23, 22, 21, 20, 19, 19] + [18] * 12
+    return dict(now=now, temp=22, feels=24, code=2,
+                hours=[(now + timedelta(hours=i), p, t) for i, (p, t) in enumerate(zip(rain, temp))],
+                days=[(now + timedelta(days=i), *d) for i, d in
+                      enumerate([(61, 27, 17, 80), (3, 24, 15, 30), (0, 28, 14, 5)])])
 
 
 class WeatherError(Exception):
@@ -57,9 +61,10 @@ def fetch(cfg):
             # "::warning::" shows this on the GitHub run page.
             print(f"::warning::{e} (key has {len(key)} characters). Using Open-Meteo instead.")
     w = parse(get("Open-Meteo", "https://api.open-meteo.com/v1/forecast", dict(
-        latitude=lat, longitude=lon, timezone="auto", forecast_days=2, temperature_unit="celsius",
-        current="temperature_2m,weather_code", hourly="precipitation_probability",
-        daily="temperature_2m_max,temperature_2m_min")))
+        latitude=lat, longitude=lon, timezone="auto", forecast_days=3, temperature_unit="celsius",
+        current="temperature_2m,apparent_temperature,weather_code",
+        hourly="precipitation_probability,temperature_2m",
+        daily="weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max")))
     print("Weather from Open-Meteo")
     return w
 
@@ -70,7 +75,8 @@ def wmo(code):
     if code == 1003: return 2
     if code in (1006, 1009): return 3
     if code in (1030, 1135, 1147): return 45
-    if code in (1087, 1273, 1276, 1279, 1282): return 95
+    if code == 1087: return STORMS_NEARBY
+    if code in (1273, 1276, 1279, 1282): return 95
     if code in (1066, 1114, 1117, 1210, 1213, 1216, 1219, 1222, 1225, 1255, 1258): return 71
     if code in (1072, 1150, 1153, 1168, 1171): return 51
     return 61
@@ -79,25 +85,58 @@ def wmo(code):
 def parse_weatherapi(d):
     def when(s): return datetime.strptime(s, "%Y-%m-%d %H:%M")
     now = when(d["location"]["localtime"])
-    days = d["forecast"]["forecastday"]
-    hours = [(when(h["time"]), int(h["chance_of_rain"])) for day in days for h in day["hour"]]
-    return dict(now=now, temp=round(d["current"]["temp_c"]), code=wmo(d["current"]["condition"]["code"]),
-                high=round(days[0]["day"]["maxtemp_c"]), low=round(days[0]["day"]["mintemp_c"]),
-                hours=[h for h in hours if h[0] >= now.replace(minute=0)][:HOURS])
+    cur, days = d["current"], d["forecast"]["forecastday"]
+    hours = [(when(h["time"]), int(h["chance_of_rain"]), round(h["temp_c"])) for day in days for h in day["hour"]]
+    return dict(now=now, temp=round(cur["temp_c"]), feels=round(cur["feelslike_c"]),
+                code=wmo(cur["condition"]["code"]),
+                hours=[h for h in hours if h[0] >= now.replace(minute=0)][:24],
+                days=[(datetime.fromisoformat(x["date"]), wmo(x["day"]["condition"]["code"]),
+                       round(x["day"]["maxtemp_c"]), round(x["day"]["mintemp_c"]),
+                       int(x["day"]["daily_chance_of_rain"])) for x in days])
 
 
 def parse(d):
-    now = datetime.fromisoformat(d["current"]["time"])
-    start = now.replace(minute=0)
-    hours = [(datetime.fromisoformat(t), p or 0) for t, p in
-             zip(d["hourly"]["time"], d["hourly"]["precipitation_probability"])]
-    return dict(now=now, temp=round(d["current"]["temperature_2m"]), code=d["current"]["weather_code"],
-                high=round(d["daily"]["temperature_2m_max"][0]), low=round(d["daily"]["temperature_2m_min"][0]),
-                hours=[h for h in hours if h[0] >= start][:HOURS])
+    cur, hr, day = d["current"], d["hourly"], d["daily"]
+    now = datetime.fromisoformat(cur["time"])
+    hours = [(datetime.fromisoformat(t), p or 0, round(c)) for t, p, c in
+             zip(hr["time"], hr["precipitation_probability"], hr["temperature_2m"]) if c is not None]
+    return dict(now=now, temp=round(cur["temperature_2m"]), feels=round(cur["apparent_temperature"]),
+                code=cur["weather_code"],
+                hours=[h for h in hours if h[0] >= now.replace(minute=0)][:24],
+                days=[(datetime.fromisoformat(t), c, round(hi), round(lo), p or 0) for t, c, hi, lo, p in
+                      zip(day["time"], day["weather_code"], day["temperature_2m_max"],
+                          day["temperature_2m_min"], day["precipitation_probability_max"])])
+
+
+def tip(w):
+    """The single most useful thing to know for the next 12 hours."""
+    hours, icon = w["hours"][:HOURS], describe(w["code"])[1]
+    if icon == "rain": return "Raining now: take an umbrella"
+    likely = [h for h in hours if h[1] >= 50]
+    if likely:
+        at = "now" if likely[0] is hours[0] else f"from {likely[0][0]:%H}:00"
+        return f"Take an umbrella: rain likely {at}"
+    if icon == "storm": return "Storms around: keep an umbrella handy"
+    peak = max(hours, key=lambda h: h[1])
+    if peak[1] >= 30: return f"Rain possible around {peak[0]:%H}:00"
+    warm = max(hours, key=lambda h: h[2])
+    if warm[2] >= 30: return f"Hot: up to {warm[2]}°C, drink plenty of water"
+    cool = min(hours, key=lambda h: h[2])
+    if w["temp"] - cool[2] >= 7: return f"Take a jacket: {cool[2]}°C by {cool[0]:%H}:00"
+    return "No rain expected in the next 12 hours"
+
+
+def cold_alert(w, limit):
+    """Text if the next 24 hours reach the limit (config.json: cold_alert_at), else None."""
+    t, _, c = min(w["hours"], key=lambda h: h[2])
+    if c > limit: return None
+    extra = ", freezing" if c <= 0 else ", frost possible" if c <= 3 else ""
+    return f"Cold alert: {c}°C around {t:%H}:00{extra}"
 
 
 def describe(code):
     """WMO weather code -> (label, icon)."""
+    if code == STORMS_NEARBY: return "Storms nearby", "storm"
     if code == 0: return "Clear", "sun"
     if code <= 2: return "Partly cloudy", "partly"
     if code == 3: return "Overcast", "cloud"
@@ -106,6 +145,43 @@ def describe(code):
     if code >= 95: return "Thunderstorm", "storm"
     if code <= 57: return "Drizzle", "rain"
     return "Rain", "rain"
+
+
+def draw_icon(kind, size):
+    """Weather icon as a square mask-like image: drawn large, then reduced."""
+    import math
+    S, cx, cy = 4, 100, 88
+    img = Image.new("L", (200 * S, 200 * S), WHITE)
+    d = ImageDraw.Draw(img)
+    def line(x1, y1, x2, y2):
+        d.line([x1 * S, y1 * S, x2 * S, y2 * S], fill=BLACK, width=7 * S)
+    def oval(x, y, r, **k):
+        d.ellipse([(x - r) * S, (y - r) * S, (x + r) * S, (y + r) * S], **k)
+    def sun(x, y, r):
+        oval(x, y, r, outline=BLACK, width=7 * S)
+        for i in range(8):
+            c, s = math.cos(i * math.pi / 4), math.sin(i * math.pi / 4)
+            line(x + c * r * 1.35, y + s * r * 1.35, x + c * r * 1.75, y + s * r * 1.75)
+    if kind == "sun":
+        sun(100, 100, 46)
+    else:
+        if kind == "partly": sun(cx + 40, cy - 28, 30)
+        if kind in ("cloud", "partly"): cy += 14
+        for grow, fill in ((7, BLACK), (0, WHITE)):
+            for x, y, r in ((-42, 12, 28), (-8, -12, 40), (38, 8, 32)):
+                oval(cx + x, cy + y, r + grow, fill=fill)
+            d.rounded_rectangle([(cx - 70 - grow) * S, (cy + 4 - grow) * S, (cx + 70 + grow) * S, (cy + 40 + grow) * S],
+                                radius=(18 + grow) * S, fill=fill)
+        if kind == "rain":
+            for x in (-40, 0, 40): line(cx + x, cy + 58, cx + x - 12, cy + 84)
+        elif kind == "snow":
+            for x in (-40, 0, 40): oval(cx + x, cy + 70, 8, fill=BLACK)
+        elif kind == "fog":
+            for y in (60, 78): line(cx - 60, cy + y, cx + 60, cy + y)
+        elif kind == "storm":
+            d.polygon([((cx + x) * S, (cy + y) * S) for x, y in
+                       ((8, 50), (-22, 78), (-2, 78), (-14, 104), (24, 70), (4, 70))], fill=BLACK)
+    return img.resize((size, size), Image.LANCZOS)
 
 
 def render(cfg, w, items):
@@ -127,83 +203,78 @@ def render(cfg, w, items):
         return s.rstrip() + "…"
     def line(x1, y1, x2, y2, width=2, fill=BLACK):
         d.line([x1 * S, y1 * S, x2 * S, y2 * S], fill=fill, width=width * S)
-    def oval(cx, cy, r, **k):
-        d.ellipse([(cx - r) * S, (cy - r) * S, (cx + r) * S, (cy + r) * S], **k)
-
-    def sun(cx, cy, r):
-        import math
-        oval(cx, cy, r, outline=BLACK, width=6 * S)
-        for i in range(8):
-            a = i * math.pi / 4
-            line(cx + math.cos(a) * r * 1.35, cy + math.sin(a) * r * 1.35,
-                 cx + math.cos(a) * r * 1.75, cy + math.sin(a) * r * 1.75, 6)
-    def cloud(cx, cy):
-        for grow, fill in ((6, BLACK), (0, WHITE)):
-            for x, y, r in ((-42, 12, 28), (-8, -12, 40), (38, 8, 32)):
-                oval(cx + x, cy + y, r + grow, fill=fill)
-            d.rounded_rectangle([(cx - 70 - grow) * S, (cy + 4 - grow) * S, (cx + 70 + grow) * S, (cy + 40 + grow) * S],
-                                radius=(18 + grow) * S, fill=fill)
-    def icon(kind, cx, cy):
-        if kind == "sun": return sun(cx, cy, 40)
-        if kind == "partly": sun(cx + 38, cy - 24, 28)
-        cloud(cx, cy)
-        if kind == "rain":
-            for x in (-40, 0, 40): line(cx + x, cy + 58, cx + x - 12, cy + 84, 6)
-        elif kind == "snow":
-            for x in (-40, 0, 40): oval(cx + x, cy + 70, 7, fill=BLACK)
-        elif kind == "fog":
-            for y in (60, 76): line(cx - 60, cy + y, cx + 60, cy + y, 6)
-        elif kind == "storm":
-            d.polygon([(int((cx + x) * S), int((cy + y) * S)) for x, y in
-                       ((8, 50), (-22, 78), (-2, 78), (-14, 104), (24, 70), (4, 70))], fill=BLACK)
+    def icon(kind, cx, cy, size):
+        img.paste(draw_icon(kind, size * S), (int((cx - size / 2) * S), int((cy - size / 2) * S)))
+    def band(y, s, inverted=False):
+        d.rounded_rectangle([L * S, y * S, R * S, (y + 46) * S], radius=8 * S,
+                            fill=BLACK if inverted else WHITE, outline=BLACK, width=2 * S)
+        text(L + 16, y + 32, fit(s, 25, R - L - 32, True), 25, True, fill=WHITE if inverted else BLACK)
 
     L, R = 44, W - 44
+    now, alert = w["now"], cold_alert(w, cfg.get("cold_alert_at", 5))
+
     # Header
-    now = w["now"]
-    text(L, 78, f"{now:%A}, {now.day} {now:%B}", 34, True)
-    text(L, 114, fit(cfg["city"], 24, R - L), 24, fill=DARK)
-    line(L, 138, R, 138, 3)
+    text(L, 64, f"{now:%A}, {now.day} {now:%B}", 32, True)
+    text(R, 64, fit(cfg["city"], 24, 230), 24, fill=DARK, anchor="rs")
+    line(L, 84, R, 84, 3)
 
-    # Weather
+    # Now
     label, kind = describe(w["code"])
-    text(L - 6, 278, f"{w['temp']}°C", 128, True)
-    text(L, 326, label, 28)
-    text(L + 250, 326, f"High {w['high']}°C   Low {w['low']}°C", 28, fill=DARK)
-    icon(kind, R - 90, 220)
-    line(L, 362, R, 362, 2, MID)
+    text(L - 6, 204, f"{w['temp']}°C", 120, True)
+    text(L, 250, f"{label}, feels like {w['feels']}°C", 27)
+    icon(kind, R - 84, 172, 168)
 
-    # Rain probability
-    text(L, 408, "Chance of rain", 28, True)
-    peak_t, peak = max(w["hours"], key=lambda h: h[1])
-    note = f"Up to {peak}% around {peak_t:%H}:00" if peak >= 20 else "Unlikely"
-    text(R, 408, note, 26, fill=BLACK, anchor="rs")
-    top, base = 458, 578
-    slot = (R - L) / len(w["hours"])
-    for i, (t, p) in enumerate(w["hours"]):
+    # Tip, and the cold alert in white on black when there is one
+    band(272, tip(w))
+    y = 326
+    if alert:
+        band(y, alert, inverted=True)
+        y += 54
+
+    # Three days
+    col = (R - L) / 3
+    for i, (day, code, high, low, rain) in enumerate(w["days"][:3]):
+        x = L + i * col
+        if i: line(x - 8, y + 12, x - 8, y + 104, 2, LIGHT)
+        icon(describe(code)[1], x + 36, y + 66, 72)
+        text(x + 82, y + 34, "Today" if i == 0 else f"{day:%A}", 21, True)
+        text(x + 82, y + 68, f"{high}° / {low}°", 25)
+        text(x + 82, y + 98, f"Rain {rain}%", 21, fill=DARK)
+    y += 118
+    line(L, y, R, y, 2, MID)
+
+    # Rain probability: the chart fills the space down to the shopping list
+    hours = w["hours"][:HOURS]
+    text(L, y + 38, "Chance of rain", 26, True)
+    peak = max(hours, key=lambda h: h[1])
+    text(R, y + 38, f"Up to {peak[1]}% around {peak[0]:%H}:00" if peak[1] >= 20 else "Unlikely", 24, anchor="rs")
+    top, base = y + 72, 690
+    slot = (R - L) / len(hours)
+    for i, (t, p, _) in enumerate(hours):
         x = L + i * slot
         h = (base - top) * p / 100
         if h >= 1:
             d.rectangle([(x + 6) * S, (base - h) * S, (x + slot - 6) * S, base * S], fill=BLACK if p >= 50 else MID)
         text(x + slot / 2, base - h - 7, f"{p}", 18, p >= 50, anchor="ms")
-        text(x + slot / 2, base + 27, f"{t:%H}h", 20, fill=DARK, anchor="ms")
+        text(x + slot / 2, base + 26, f"{t:%H}h", 20, fill=DARK, anchor="ms")
     line(L, base, R, base, 2)
-    line(L, 632, R, 632, 2, MID)
+    line(L, 736, R, 736, 2, MID)
 
-    # Shopping list, two columns of six
-    text(L, 680, "Shopping list", 28, True)
-    text(R, 680, f"{len(items)} item{'' if len(items) == 1 else 's'}", 26, fill=DARK, anchor="rs")
-    rows, col = 6, (R - L) / 2
+    # Shopping list, two columns of four
+    text(L, 780, "Shopping list", 28, True)
+    text(R, 780, f"{len(items)} item{'' if len(items) == 1 else 's'}", 26, fill=DARK, anchor="rs")
+    rows, col = 4, (R - L) / 2
     shown = items if len(items) <= rows * 2 else items[:rows * 2 - 1]
     for i, it in enumerate(shown):
-        x, y = L + (i // rows) * col, 728 + (i % rows) * 45
+        x, y = L + (i // rows) * col, 830 + (i % rows) * 45
         d.rectangle([x * S, (y - 22) * S, (x + 24) * S, (y + 2) * S], outline=BLACK, width=3 * S)
         text(x + 40, y, fit(it, 28, col - 60), 28)
     if len(shown) < len(items):
-        text(L + col + 40, 728 + 5 * 45, f"+ {len(items) - len(shown)} more", 26, fill=DARK)
+        text(L + col + 40, 830 + 3 * 45, f"+ {len(items) - len(shown)} more", 26, fill=DARK)
     if not items:
-        text(L, 728, "Nothing to buy", 28, fill=DARK)
+        text(L, 830, "Nothing to buy", 28, fill=DARK)
 
-    text(R, 1000, f"Updated {now:%H:%M}", 18, fill=DARK, anchor="rs")
+    text(R, 1006, f"Updated {now:%H:%M}", 18, fill=DARK, anchor="rs")
     return img.resize((cfg["width"], cfg["height"]), Image.LANCZOS)
 
 
