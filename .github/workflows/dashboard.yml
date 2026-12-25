@@ -33,6 +33,7 @@ jobs:
       - run: python3 build.py
         env:
           WEATHERAPI_KEY: ${{ secrets.WEATHERAPI_KEY }}
+          SHOPPING_SHEET_URL: ${{ secrets.SHOPPING_SHEET_URL }}
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

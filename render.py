@@ -341,25 +341,8 @@ class Canvas:
         return self.img.resize((width, round(width * self.H / self.W)), Image.LANCZOS)
 
 
-def render_home(cfg, w, matches=()):
-    c = Canvas(840)
+def three_days(c, w, y):
     d, S, L, R, text, line, icon = c.d, c.S, c.L, c.R, c.text, c.line, c.icon
-    now = w["now"]
-    c.header(f"{now:%A}, {now.day} {now:%B}", now)
-
-    # Now
-    label, kind = describe(w["code"])
-    text(L - 6, 204, f"{w['temp']}°C", 120, True)
-    text(L, 250, f"{label}, feels like {w['feels']}°C", 28)
-    text(L, 290, f"Wind {w['wind']} km/h {w['wind_dir']}   Humidity {w['humidity']}%", 28)
-    icon(kind, R - 84, 172, 168)
-
-    # Briefing, then alerts in white on black when there are any
-    y = c.band(308, [x for x in briefing(w) if x])
-    for alert in (cold_alert(w, cfg.get("cold_alert_at", 5)), match_alert(cfg["team"], matches, now)):
-        if alert: y = c.band(y, [alert], inverted=True)
-
-    # Three days
     col = (R - L) / 3
     for i, (day, code, high, low, rain) in enumerate(w["days"][:3]):
         x = L + i * col + (10 if i else 0)
@@ -368,23 +351,80 @@ def render_home(cfg, w, matches=()):
         icon(describe(code)[1], x + 32, y + 90, 72)
         text(x + 74, y + 82, f"{high}° / {low}°", 27)
         text(x + 74, y + 116, f"Rain {rain}%", 24, fill=DARK)
-    y += 138
+    return y + 138
+
+
+def render_top(cfg, w):
+    """Home, above the buttons: the weather in brief."""
+    c = Canvas(450)
+    now, (label, kind) = w["now"], describe(w["code"])
+    c.header(f"{now:%A}, {now.day} {now:%B}", now)
+    c.text(c.L - 4, 178, f"{w['temp']}°C", 88, True)
+    c.text(c.L + 300, 140, c.fit(label, 28, 230), 28, True)
+    c.text(c.L + 300, 176, f"Feels like {w['feels']}°C", 26)
+    c.icon(kind, c.R - 60, 146, 116)
+    y = c.band(202, [x for x in briefing(w) if x])
+    three_days(c, w, y)
+    return c.output(cfg["width"])
+
+
+def render_bottom(cfg, w, matches, dollar, news):
+    """Home, below the buttons: alerts first, then dollar, next match and headlines while there is room."""
+    c = Canvas(290)
+    now, y = w["now"], 10
+    for alert in (cold_alert(w, cfg.get("cold_alert_at", 5)), match_alert(cfg["team"], matches, now)):
+        if alert: y = c.band(y, [alert], inverted=True)
+    rows = [("Dollar", f"R$ {money(dollar[0], 2)}  ({percent(dollar[1])})" if dollar else "not available")]
+    if matches:
+        first, last, time, side, rival = matches[0]
+        rows.append((cfg["team"], f"{match_day(first, last, now)}{', ' + time if time else ''}: {rival} ({side})"))
+    rows += [(name, title) for name, title in news]
+    for name, value in rows:
+        if y + 46 > c.H: break
+        c.text(c.L, y + 34, c.fit(name, 25, 150, True), 25, True)
+        c.text(c.L + 160, y + 34, c.fit(value, 25, c.R - c.L - 160), 25)
+        y += 46
+        c.line(c.L, y, c.R, y, 1, LIGHT)
+    return c.output(cfg["width"])
+
+
+def money(v, digits=2):
+    """1234.5 -> 1.234,50, as written in Brazil"""
+    return f"{v:,.{digits}f}".translate(str.maketrans(",.", ".,"))
+
+
+def percent(v):
+    return f"{v:+.2f}%".replace(".", ",")
+
+
+def render_weather(cfg, w):
+    c = Canvas(790)
+    d, S, L, R, text, line, icon = c.d, c.S, c.L, c.R, c.text, c.line, c.icon
+    label, kind = describe(w["code"])
+    text(L - 6, 122, f"{w['temp']}°C", 120, True)
+    text(L, 170, f"{label}, feels like {w['feels']}°C", 28)
+    text(L, 210, f"Wind {w['wind']} km/h {w['wind_dir']}   Humidity {w['humidity']}%", 28)
+    icon(kind, R - 84, 92, 168)
+    y = c.band(230, [x for x in briefing(w) if x])
+
+    y = three_days(c, w, y)
     line(L, y, R, y, 2, MID)
 
     # Rain probability: the chart fills the space that is left
     hours = w["hours"][:HOURS]
-    text(L, y + 40, "Chance of rain", 28, True)
+    text(L, y + 40, "Rain % and temperature", 28, True)
     peak = max(hours, key=lambda h: h[1])
-    text(R, y + 40, f"Up to {peak[1]}% around {peak[0]:%H}:00" if peak[1] >= 20 else "Unlikely", 26, anchor="rs")
-    top, base = y + 78, 796
+    text(R, y + 40, f"Peak {peak[0]:%H}:00" if peak[1] >= 20 else "Rain unlikely", 26, anchor="rs")
+    top, base = y + 78, 708
     slot = (R - L) / len(hours)
-    for i, (t, p, *_) in enumerate(hours):
+    for i, (t, p, temp) in enumerate(hours):
         x = L + i * slot
         h = (base - top) * p / 100
         if h >= 1:
             d.rectangle([(x + 5) * S, (base - h) * S, (x + slot - 5) * S, base * S], fill=BLACK if p >= 50 else MID)
         text(x + slot / 2, base - h - 7, f"{p}", 22, p >= 50, anchor="ms")
         text(x + slot / 2, base + 28, f"{t:%H}h", 23, fill=DARK, anchor="ms")
+        text(x + slot / 2, base + 62, f"{temp}°", 25, True, anchor="ms")
     line(L, base, R, base, 2)
 
     return c.output(cfg["width"])
@@ -395,16 +435,15 @@ def ordinal(n):
 
 
 def render_team(cfg, now, matches, standings):
-    c = Canvas(840)
-    c.header(cfg["team"], now)
-    c.text(c.L, 126, "Next matches", 28, True)
+    c = Canvas(790)
+    c.text(c.L, 46, "Next matches", 28, True)
     for i, (first, last, time, side, rival) in enumerate(matches[:4]):
-        y = 168 + i * 72
+        y = 88 + i * 72
         c.text(c.L, y, side.capitalize(), 28)
         c.text(c.L + 104, y, c.fit(rival, 28, c.R - c.L - 104, True), 28, True)
         c.text(c.L + 104, y + 32, f"{match_day(first, last, now)}, {time or 'time to confirm'}", 25)
-    if not matches: c.text(c.L, 168, "No matches scheduled", 28)
-    y = 168 + 72 * max(1, len(matches[:4])) - 14
+    if not matches: c.text(c.L, 88, "No matches scheduled", 28)
+    y = 88 + 72 * max(1, len(matches[:4])) - 14
     for name, rows in standings:
         c.line(c.L, y, c.R, y, 2, MID)
         c.text(c.L, y + 40, c.fit(name, 28, 430, True), 28, True)

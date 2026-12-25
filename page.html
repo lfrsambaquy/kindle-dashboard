@@ -7,44 +7,81 @@
 <meta http-equiv="refresh" content="{{REFRESH}}">
 <title>Dashboard</title>
 <style>
-body { margin: 0; padding-bottom: 80px; background: #fff; color: #000; font-family: sans-serif; }
-img { display: block; margin: 0 auto; border: 0; max-width: 100%; max-height: calc(100vh - 80px); }
-#nav { position: fixed; left: 0; bottom: 0; width: 100%; height: 76px; background: #fff; border-top: 3px solid #000; }
-#nav a { float: left; width: 33.33%; height: 76px; line-height: 76px; box-sizing: border-box; text-align: center;
-  font-size: 26px; font-weight: bold; color: #000; text-decoration: none; border-right: 2px solid #000; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #fff; color: #000; font-family: sans-serif; font-size: 24px; }
+a { color: #000; text-decoration: none; }
+img { display: block; margin: 0 auto; border: 0; max-width: 100%; }
+img.top { max-height: 51vh; }
+img.bottom { max-height: 33vh; }
+img.full { max-height: calc(100vh - 66px); }
+#nav { height: 14vh; margin: 0 1vw; border: 3px solid #000; display: table; table-layout: fixed; width: 98vw; }
+#nav a { display: table-cell; vertical-align: middle; text-align: center; font-size: 21px; font-weight: bold;
+  border-right: 2px solid #000; }
 #nav a:last-child { border-right: 0; }
-#nav a.on { background: #000; color: #fff; }
-h1 { font-size: 30px; margin: 20px 34px 10px; padding-bottom: 12px; border-bottom: 3px solid #000; }
-ul { list-style: none; margin: 0 34px; padding: 0; overflow: hidden; }
-li { float: left; width: 50%; box-sizing: border-box; padding: 14px 8px 14px 0; font-size: 26px; line-height: 32px;
+#bar { height: 62px; line-height: 60px; border-bottom: 3px solid #000; position: relative; text-align: center; }
+#bar a { position: absolute; left: 0; top: 0; width: 130px; height: 60px; background: #000; color: #fff; font-weight: bold; }
+#bar span { position: absolute; right: 14px; top: 0; font-size: 17px; color: #444; }
+#tabs { display: table; table-layout: fixed; width: 100%; border-bottom: 2px solid #000; }
+#tabs a { display: table-cell; height: 58px; vertical-align: middle; text-align: center; font-weight: bold;
+  border-right: 2px solid #000; cursor: pointer; }
+#tabs a:last-child { border-right: 0; }
+#tabs a.on { background: #000; color: #fff; }
+ul { list-style: none; margin: 0; padding: 0 22px; }
+#news ul { display: none; }
+#news ul.on { display: block; }
+#news li { padding: 13px 0; border-bottom: 1px solid #999; line-height: 31px; font-weight: bold; cursor: pointer; }
+#news li div { display: none; font-weight: normal; font-size: 22px; padding-top: 6px; }
+#news li.open div { display: block; }
+.hint { font-size: 17px; color: #444; margin: 12px 22px; }
+#bigs { overflow: hidden; border-bottom: 2px solid #000; }
+.big { float: left; width: 50%; padding: 14px 22px; font-size: 21px; }
+.big b { display: block; font-size: 42px; line-height: 54px; }
+h2 { font-size: 24px; margin: 18px 22px 4px; }
+h2 span { float: right; font-weight: normal; font-size: 19px; color: #444; }
+table { width: 100%; padding: 0 20px; border-spacing: 0; }
+td { padding: 9px 4px; border-top: 1px solid #999; font-size: 22px; }
+td.n { text-align: right; white-space: nowrap; }
+#list { overflow: hidden; padding: 8px 22px; }
+#list li { float: left; width: 50%; padding: 13px 8px 13px 0; font-size: 26px; line-height: 32px;
   cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-li span { display: inline-block; width: 24px; height: 24px; border: 3px solid #000; margin-right: 14px; vertical-align: -5px;
-  box-sizing: border-box; }
-li.done { color: #777; text-decoration: line-through; }
-li.done span { background: #000; }
-p { margin: 20px 34px; font-size: 26px; }
+#list span { display: inline-block; width: 24px; height: 24px; border: 3px solid #000; margin-right: 14px; vertical-align: -5px; }
+#list li.done { color: #777; text-decoration: line-through; }
+#list li.done span { background: #000; }
+p { margin: 20px 22px; }
 </style>
 </head>
-<body>
+<body class="{{CLASS}}">
 {{BODY}}
-<div id="nav">{{NAV}}</div>
 <script>
-// Tapped items stay crossed out on this device only. Plain old JavaScript for the Kindle browser.
+// Plain old JavaScript for the Kindle browser.
 (function () {
-  var list = document.getElementById("list");
-  if (!list) return;
-  var items = list.getElementsByTagName("li"), saved = [];
+  function each(id, tag, fn) {
+    var box = document.getElementById(id), all = box ? box.getElementsByTagName(tag) : [];
+    for (var i = 0; i < all.length; i++) fn(all[i], i, all);
+  }
+  // News: tabs, and a tap opens the summary
+  each("tabs", "a", function (tab, n, tabs) {
+    tab.onclick = function () {
+      for (var i = 0; i < tabs.length; i++) tabs[i].className = i === n ? "on" : "";
+      each("news", "ul", function (list, i) { list.className = i === n ? "on" : ""; });
+    };
+  });
+  each("news", "li", function (item) {
+    item.onclick = function () { item.className = item.className ? "" : "open"; };
+  });
+  // Shopping: tapped items stay crossed out on this device only
+  var saved = [];
   try { saved = JSON.parse(localStorage.getItem("done")) || []; } catch (e) {}
   function save() {
     var done = [];
-    for (var i = 0; i < items.length; i++) if (items[i].className) done.push(items[i].textContent);
+    each("list", "li", function (item) { if (item.className) done.push(item.textContent); });
     try { localStorage.setItem("done", JSON.stringify(done)); } catch (e) {}
   }
-  for (var i = 0; i < items.length; i++) {
-    if (saved.indexOf(items[i].textContent) >= 0) items[i].className = "done";
-    items[i].onclick = function () { this.className = this.className ? "" : "done"; save(); };
-  }
-  save();
+  each("list", "li", function (item) {
+    if (saved.indexOf(item.textContent) >= 0) item.className = "done";
+    item.onclick = function () { item.className = item.className ? "" : "done"; save(); };
+  });
+  if (document.getElementById("list")) save();
 })();
 </script>
 </body>
