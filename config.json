@@ -5,5 +5,7 @@
   "width": 1072,
   "height": 1448,
   "cold_alert_at": 5,
-  "team": "Juventude"
+  "team": "Juventude",
+  "espn_team_id": "6270",
+  "timezone": "America/Sao_Paulo"
 }

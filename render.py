@@ -6,6 +6,7 @@
 """
 import json, os, re, sys, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
@@ -27,7 +28,7 @@ def sample():
                       enumerate([(61, 27, 17, 80), (3, 24, 15, 30), (0, 28, 14, 5)])])
 
 
-class WeatherError(Exception):
+class FetchError(Exception):
     pass
 
 
@@ -43,9 +44,9 @@ def get(name, url, params):
         with urllib.request.urlopen(url + "?" + urllib.parse.urlencode(params), timeout=30) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
-        raise WeatherError(f"{name} refused the request: HTTP {e.code} {e.read(300).decode(errors='replace')}")
+        raise FetchError(f"{name} refused the request: HTTP {e.code} {e.read(300).decode(errors='replace')}")
     except OSError as e:
-        raise WeatherError(f"Could not reach {name}: {e}")
+        raise FetchError(f"Could not reach {name}: {e}")
 
 
 def fetch(cfg):
@@ -57,7 +58,7 @@ def fetch(cfg):
                                      dict(key=key, q=f"{lat},{lon}", days=3)))
             print("Weather from WeatherAPI.com")
             return w
-        except WeatherError as e:
+        except FetchError as e:
             # "::warning::" shows this on the GitHub run page.
             print(f"::warning::{e} (key has {len(key)} characters). Using Open-Meteo instead.")
     w = parse(get("Open-Meteo", "https://api.open-meteo.com/v1/forecast", dict(
@@ -147,13 +148,13 @@ def describe(code):
     return "Rain", "rain"
 
 
-def next_match(lines, team, now):
-    """First match not yet over in matches.txt -> (teams, when), else None."""
+def read_matches(lines):
+    """matches.txt -> [(first day, last day, "HH:MM" or None, "home"/"away", opponent)]"""
     found = []
     for raw in lines:
         if not raw.strip() or raw.lstrip().startswith("#"): continue
         try:
-            when, rival, side, cup = [x.strip() for x in raw.split("|")]
+            when, rival, side = [x.strip() for x in raw.split("|")][:3]
             m = re.fullmatch(r"(\d{4}-\d\d-\d\d)(?:/(\d\d?))?(?: (\d\d:\d\d))?", when)
             first = last = datetime.strptime(m[1], "%Y-%m-%d").date()
             if m[2]:
@@ -161,19 +162,49 @@ def next_match(lines, team, now):
                     last += timedelta(days=1)
                     if (last - first).days > 7: raise ValueError("bad day range")
             if side not in ("home", "away"): raise ValueError("needs home or away")
-            found.append((first, last, m[3], rival, side, cup))
+            found.append((first, last, m[3], side, rival))
         except (ValueError, TypeError) as e:
             print(f"::warning::Ignored a line in matches.txt: {raw.strip()} ({e})")
-    found = sorted((f for f in found if f[1] >= now.date()), key=lambda f: (f[0], f[2] or ""))
-    if not found: return None
-    first, last, time, rival, side, cup = found[0]
-    gap = (first - now.date()).days
+    return found
+
+
+def parse_espn(d, team_id, tz, manual):
+    """ESPN fixtures, same shape as read_matches(). ESPN gives unconfirmed matches a
+    placeholder day and hour, so for those show no hour, and the day range from matches.txt."""
+    found = []
+    for e in d["events"]:
+        c = e["competitions"][0]
+        if c["status"]["type"].get("state") == "post": continue
+        us, them = sorted(c["competitors"], key=lambda x: str(x["team"]["id"]) != str(team_id))
+        at = datetime.fromisoformat(e["date"].replace("Z", "+00:00")).astimezone(ZoneInfo(tz))
+        first, last, time = at.date(), at.date(), f"{at:%H:%M}"
+        if not e.get("timeValid", c.get("timeValid", True)):
+            time = None
+            first, last = next(((m[0], m[1]) for m in manual if m[0] <= first <= m[1]), (first, last))
+        found.append((first, last, time, us["homeAway"], them["team"]["displayName"]))
+    return found
+
+
+def next_matches(cfg, now, live=True):
+    path = HERE / "matches.txt"
+    found = manual = read_matches(path.read_text().splitlines()) if path.exists() else []
+    if live and cfg.get("espn_team_id"):
+        try:
+            found = parse_espn(get("ESPN", "https://site.api.espn.com/apis/site/v2/sports/soccer/all/teams/"
+                                   f"{cfg['espn_team_id']}/schedule", dict(fixture="true")),
+                               cfg["espn_team_id"], cfg["timezone"], manual)
+            print(f"{len(found)} matches from ESPN")
+        except (FetchError, KeyError, ValueError, IndexError) as e:
+            print(f"::warning::ESPN fixtures failed ({e!r}). Using matches.txt instead.")
+    found = [m for m in found if m[1] >= now.date()]
+    return sorted(found, key=lambda m: (m[0], m[2] or ""))[:2]
+
+
+def match_day(first, last, now):
     if first != last:
-        day = f"{first.day} or {last.day} {last:%B}" if first.month == last.month else f"{first.day} {first:%b} or {last.day} {last:%b}"
-    else:
-        day = "Today" if gap == 0 else "Tomorrow" if gap == 1 else f"{first:%A}, {first.day} {first:%B}"
-    teams = f"{team} x {rival}" if side == "home" else f"{rival} x {team}"
-    return teams, f"{cup}: {day}, {time or 'time to be confirmed'}"
+        return f"{first.day} or {last.day} {last:%b}" if first.month == last.month else f"{first.day} {first:%b} or {last.day} {last:%b}"
+    gap = (first - now.date()).days
+    return "Today" if gap == 0 else "Tomorrow" if gap == 1 else f"{first:%a}, {first.day} {first:%b}"
 
 
 def draw_icon(kind, size):
@@ -213,7 +244,7 @@ def draw_icon(kind, size):
     return img.resize((size, size), Image.LANCZOS)
 
 
-def render(cfg, w, items, match=None):
+def render(cfg, w, items, matches=()):
     # Draw on a 758x1024 grid at 2x, then resize to the panel for smooth edges.
     W, H, S = 758, 1024, 2
     img = Image.new("L", (W * S, H * S), WHITE)
@@ -277,7 +308,7 @@ def render(cfg, w, items, match=None):
     text(L, y + 38, "Chance of rain", 26, True)
     peak = max(hours, key=lambda h: h[1])
     text(R, y + 38, f"Up to {peak[1]}% around {peak[0]:%H}:00" if peak[1] >= 20 else "Unlikely", 24, anchor="rs")
-    top, base = y + 72, 626 if match else 690
+    top, base = y + 72, 612 if matches else 690
     slot = (R - L) / len(hours)
     for i, (t, p, _) in enumerate(hours):
         x = L + i * slot
@@ -287,25 +318,32 @@ def render(cfg, w, items, match=None):
         text(x + slot / 2, base - h - 7, f"{p}", 18, p >= 50, anchor="ms")
         text(x + slot / 2, base + 26, f"{t:%H}h", 20, fill=DARK, anchor="ms")
     line(L, base, R, base, 2)
-    if match:
-        line(L, 664, R, 664, 2, MID)
-        text(L, 694, fit(match[0], 25, R - L, True), 25, True)
-        text(L, 723, fit(match[1], 22, R - L), 22)
-    line(L, 736, R, 736, 2, MID)
+    if matches:
+        line(L, 648, R, 648, 2, MID)
+        text(L, 678, f"{cfg['team']}: next matches", 24, True)
+        for i, (first, last, time, side, rival) in enumerate(matches):
+            my = 709 + i * 31
+            text(L, my, match_day(first, last, now), 23)
+            text(L + 205, my, time or "to confirm", 23, bool(time), fill=BLACK if time else DARK)
+            text(L + 345, my, side.capitalize(), 23)
+            text(L + 425, my, fit(rival, 23, R - L - 425, True), 23, True)
+    sep = 756 if matches else 736
+    line(L, sep, R, sep, 2, MID)
 
     # Shopping list, two columns of four
-    text(L, 780, "Shopping list", 28, True)
-    text(R, 780, f"{len(items)} item{'' if len(items) == 1 else 's'}", 26, fill=DARK, anchor="rs")
+    text(L, sep + 42, "Shopping list", 28, True)
+    text(R, sep + 42, f"{len(items)} item{'' if len(items) == 1 else 's'}", 26, fill=DARK, anchor="rs")
     rows, col = 4, (R - L) / 2
+    y0, step = sep + 88, 42
     shown = items if len(items) <= rows * 2 else items[:rows * 2 - 1]
     for i, it in enumerate(shown):
-        x, y = L + (i // rows) * col, 830 + (i % rows) * 45
+        x, y = L + (i // rows) * col, y0 + (i % rows) * step
         d.rectangle([x * S, (y - 22) * S, (x + 24) * S, (y + 2) * S], outline=BLACK, width=3 * S)
         text(x + 40, y, fit(it, 28, col - 60), 28)
     if len(shown) < len(items):
-        text(L + col + 40, 830 + 3 * 45, f"+ {len(items) - len(shown)} more", 26, fill=DARK)
+        text(L + col + 40, y0 + 3 * step, f"+ {len(items) - len(shown)} more", 26, fill=DARK)
     if not items:
-        text(L, 830, "Nothing to buy", 28, fill=DARK)
+        text(L, y0, "Nothing to buy", 28, fill=DARK)
 
     text(R, 1006, f"Updated {now:%H:%M}", 18, fill=DARK, anchor="rs")
     return img.resize((cfg["width"], cfg["height"]), Image.LANCZOS)
@@ -316,8 +354,7 @@ if __name__ == "__main__":
     items = [s.strip() for s in (HERE / "shopping.txt").read_text().splitlines() if s.strip()]
     try:
         weather = sample() if "--sample" in sys.argv else fetch(cfg)
-    except WeatherError as e:
+    except FetchError as e:
         sys.exit(str(e))
-    matches = HERE / "matches.txt"
-    match = next_match(matches.read_text().splitlines(), cfg.get("team", ""), weather["now"]) if matches.exists() else None
-    render(cfg, weather, items, match).save(HERE / "dashboard.png", optimize=True)
+    matches = next_matches(cfg, weather["now"], live="--sample" not in sys.argv)
+    render(cfg, weather, items, matches).save(HERE / "dashboard.png", optimize=True)
