@@ -5,7 +5,7 @@ The buttons open Weather, News, Markets, the team and the shopping list. GitHub 
 once an hour and publishes it with GitHub Pages, which is public.
 
 - Shopping list: an iPhone Shortcut sends the open items of a Reminders list to the workflow (input `shopping`:
-  a line saying `LIST`, then one item per line), which saves them in `shopping.txt`. Ticks are kept only on the
+  the word `LIST`, then one item per line), which saves them in `shopping.txt`. Ticks are kept only on the
   device where they were tapped.
 - `config.json`: city, coordinates, temperature (°C) for the cold alert, team and its competitions on ESPN,
   news feeds (`skip` drops headlines with those words), and the Ibovespa shares. B3 changes that list in January, May and September.
