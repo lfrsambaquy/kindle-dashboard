@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 FONTS = [("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
          ("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf")]
 HOURS = 12           # hours in the rain chart and looked at by the tip
+COMPASS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 STORMS_NEARBY = -1   # not a WMO code: WeatherAPI's "thundery outbreaks possible"
 BLACK, DARK, MID, LIGHT, WHITE = 0, 70, 150, 210, 255
 
@@ -22,7 +23,7 @@ def sample():
     now = datetime.now().replace(hour=9, minute=0, second=0, microsecond=0)
     rain = [5, 10, 10, 20, 35, 60, 80, 75, 55, 30, 15, 10] + [5] * 12
     temp = [22, 23, 25, 26, 27, 25, 23, 22, 21, 20, 19, 19] + [18] * 12
-    return dict(now=now, temp=22, feels=24, code=2,
+    return dict(now=now, temp=22, feels=24, code=2, wind=14, wind_dir="SE", humidity=68,
                 hours=[(now + timedelta(hours=i), p, t) for i, (p, t) in enumerate(zip(rain, temp))],
                 days=[(now + timedelta(days=i), *d) for i, d in
                       enumerate([(61, 27, 17, 80), (3, 24, 15, 30), (0, 28, 14, 5)])])
@@ -63,7 +64,8 @@ def fetch(cfg):
             print(f"::warning::{e} (key has {len(key)} characters). Using Open-Meteo instead.")
     w = parse(get("Open-Meteo", "https://api.open-meteo.com/v1/forecast", dict(
         latitude=lat, longitude=lon, timezone="auto", forecast_days=3, temperature_unit="celsius",
-        current="temperature_2m,apparent_temperature,weather_code",
+        current="temperature_2m,apparent_temperature,weather_code,"
+                "wind_speed_10m,wind_direction_10m,relative_humidity_2m",
         hourly="precipitation_probability,temperature_2m",
         daily="weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max")))
     print("Weather from Open-Meteo")
@@ -89,6 +91,7 @@ def parse_weatherapi(d):
     cur, days = d["current"], d["forecast"]["forecastday"]
     hours = [(when(h["time"]), int(h["chance_of_rain"]), round(h["temp_c"])) for day in days for h in day["hour"]]
     return dict(now=now, temp=round(cur["temp_c"]), feels=round(cur["feelslike_c"]),
+                wind=round(cur["wind_kph"]), wind_dir=cur["wind_dir"], humidity=round(cur["humidity"]),
                 code=wmo(cur["condition"]["code"]),
                 hours=[h for h in hours if h[0] >= now.replace(minute=0)][:24],
                 days=[(datetime.fromisoformat(x["date"]), wmo(x["day"]["condition"]["code"]),
@@ -102,6 +105,8 @@ def parse(d):
     hours = [(datetime.fromisoformat(t), p or 0, round(c)) for t, p, c in
              zip(hr["time"], hr["precipitation_probability"], hr["temperature_2m"]) if c is not None]
     return dict(now=now, temp=round(cur["temperature_2m"]), feels=round(cur["apparent_temperature"]),
+                wind=round(cur["wind_speed_10m"]), wind_dir=COMPASS[round(cur["wind_direction_10m"] / 45) % 8],
+                humidity=round(cur["relative_humidity_2m"]),
                 code=cur["weather_code"],
                 hours=[h for h in hours if h[0] >= now.replace(minute=0)][:24],
                 days=[(datetime.fromisoformat(t), c, round(hi), round(lo), p or 0) for t, c, hi, lo, p in
@@ -244,7 +249,7 @@ def draw_icon(kind, size):
     return img.resize((size, size), Image.LANCZOS)
 
 
-def render(cfg, w, items, matches=()):
+def render(cfg, w, matches=()):
     # Draw on a 758x1024 grid at 2x, then resize to the panel for smooth edges.
     W, H, S = 758, 1024, 2
     img = Image.new("L", (W * S, H * S), WHITE)
@@ -266,9 +271,9 @@ def render(cfg, w, items, matches=()):
     def icon(kind, cx, cy, size):
         img.paste(draw_icon(kind, size * S), (int((cx - size / 2) * S), int((cy - size / 2) * S)))
     def band(y, s, inverted=False):
-        d.rounded_rectangle([L * S, y * S, R * S, (y + 46) * S], radius=8 * S,
+        d.rounded_rectangle([L * S, y * S, R * S, (y + 50) * S], radius=8 * S,
                             fill=BLACK if inverted else WHITE, outline=BLACK, width=2 * S)
-        text(L + 16, y + 32, fit(s, 25, R - L - 32, True), 25, True, fill=WHITE if inverted else BLACK)
+        text(L + 16, y + 35, fit(s, 27, R - L - 32, True), 27, True, fill=WHITE if inverted else BLACK)
 
     L, R = 44, W - 44
     now, alert = w["now"], cold_alert(w, cfg.get("cold_alert_at", 5))
@@ -281,80 +286,64 @@ def render(cfg, w, items, matches=()):
     # Now
     label, kind = describe(w["code"])
     text(L - 6, 204, f"{w['temp']}°C", 120, True)
-    text(L, 250, f"{label}, feels like {w['feels']}°C", 27)
+    text(L, 250, f"{label}, feels like {w['feels']}°C", 28)
+    text(L, 290, f"Wind {w['wind']} km/h {w['wind_dir']}   Humidity {w['humidity']}%", 28)
     icon(kind, R - 84, 172, 168)
 
     # Tip, and the cold alert in white on black when there is one
-    band(272, tip(w))
-    y = 326
+    band(312, tip(w))
+    y = 370
     if alert:
         band(y, alert, inverted=True)
-        y += 54
+        y += 58
 
     # Three days
     col = (R - L) / 3
     for i, (day, code, high, low, rain) in enumerate(w["days"][:3]):
-        x = L + i * col
-        if i: line(x - 8, y + 12, x - 8, y + 104, 2, LIGHT)
-        icon(describe(code)[1], x + 36, y + 66, 72)
-        text(x + 82, y + 34, "Today" if i == 0 else f"{day:%A}", 21, True)
-        text(x + 82, y + 68, f"{high}° / {low}°", 25)
-        text(x + 82, y + 98, f"Rain {rain}%", 21, fill=DARK)
-    y += 118
+        x = L + i * col + (10 if i else 0)
+        if i: line(x - 12, y + 14, x - 12, y + 126, 2, LIGHT)
+        text(x, y + 38, "Today" if i == 0 else f"{day:%A}", 26, True)
+        icon(describe(code)[1], x + 32, y + 90, 72)
+        text(x + 74, y + 82, f"{high}° / {low}°", 27)
+        text(x + 74, y + 116, f"Rain {rain}%", 24, fill=DARK)
+    y += 138
     line(L, y, R, y, 2, MID)
 
-    # Rain probability: the chart fills the space down to the shopping list
+    # Rain probability: the chart fills the space down to the matches
     hours = w["hours"][:HOURS]
-    text(L, y + 38, "Chance of rain", 26, True)
+    text(L, y + 40, "Chance of rain", 28, True)
     peak = max(hours, key=lambda h: h[1])
-    text(R, y + 38, f"Up to {peak[1]}% around {peak[0]:%H}:00" if peak[1] >= 20 else "Unlikely", 24, anchor="rs")
-    top, base = y + 72, 612 if matches else 690
+    text(R, y + 40, f"Up to {peak[1]}% around {peak[0]:%H}:00" if peak[1] >= 20 else "Unlikely", 26, anchor="rs")
+    top, base = y + 78, 756 if matches else 930
     slot = (R - L) / len(hours)
-    for i, (t, p, _) in enumerate(hours):
+    for i, (t, p, *_) in enumerate(hours):
         x = L + i * slot
         h = (base - top) * p / 100
         if h >= 1:
-            d.rectangle([(x + 6) * S, (base - h) * S, (x + slot - 6) * S, base * S], fill=BLACK if p >= 50 else MID)
-        text(x + slot / 2, base - h - 7, f"{p}", 18, p >= 50, anchor="ms")
-        text(x + slot / 2, base + 26, f"{t:%H}h", 20, fill=DARK, anchor="ms")
+            d.rectangle([(x + 5) * S, (base - h) * S, (x + slot - 5) * S, base * S], fill=BLACK if p >= 50 else MID)
+        text(x + slot / 2, base - h - 7, f"{p}", 22, p >= 50, anchor="ms")
+        text(x + slot / 2, base + 28, f"{t:%H}h", 23, fill=DARK, anchor="ms")
     line(L, base, R, base, 2)
+
+    # Next matches
     if matches:
-        line(L, 648, R, 648, 2, MID)
-        text(L, 678, f"{cfg['team']}: next matches", 24, True)
+        line(L, 802, R, 802, 2, MID)
+        text(L, 842, f"{cfg['team']}: next matches", 28, True)
         for i, (first, last, time, side, rival) in enumerate(matches):
-            my = 709 + i * 31
-            text(L, my, match_day(first, last, now), 23)
-            text(L + 205, my, time or "to confirm", 23, bool(time), fill=BLACK if time else DARK)
-            text(L + 345, my, side.capitalize(), 23)
-            text(L + 425, my, fit(rival, 23, R - L - 425, True), 23, True)
-    sep = 756 if matches else 736
-    line(L, sep, R, sep, 2, MID)
+            my = 884 + i * 70
+            text(L, my, side.capitalize(), 28)
+            text(L + 104, my, fit(rival, 28, R - L - 104, True), 28, True)
+            text(L + 104, my + 31, f"{match_day(first, last, now)}, {time or 'time to confirm'}", 25)
 
-    # Shopping list, two columns of four
-    text(L, sep + 42, "Shopping list", 28, True)
-    text(R, sep + 42, f"{len(items)} item{'' if len(items) == 1 else 's'}", 26, fill=DARK, anchor="rs")
-    rows, col = 4, (R - L) / 2
-    y0, step = sep + 88, 42
-    shown = items if len(items) <= rows * 2 else items[:rows * 2 - 1]
-    for i, it in enumerate(shown):
-        x, y = L + (i // rows) * col, y0 + (i % rows) * step
-        d.rectangle([x * S, (y - 22) * S, (x + 24) * S, (y + 2) * S], outline=BLACK, width=3 * S)
-        text(x + 40, y, fit(it, 28, col - 60), 28)
-    if len(shown) < len(items):
-        text(L + col + 40, y0 + 3 * step, f"+ {len(items) - len(shown)} more", 26, fill=DARK)
-    if not items:
-        text(L, y0, "Nothing to buy", 28, fill=DARK)
-
-    text(R, 1006, f"Updated {now:%H:%M}", 18, fill=DARK, anchor="rs")
+    text(R, 1010, f"Updated {now:%H:%M}", 18, fill=DARK, anchor="rs")
     return img.resize((cfg["width"], cfg["height"]), Image.LANCZOS)
 
 
 if __name__ == "__main__":
     cfg = json.loads((HERE / "config.json").read_text())
-    items = [s.strip() for s in (HERE / "shopping.txt").read_text().splitlines() if s.strip()]
     try:
         weather = sample() if "--sample" in sys.argv else fetch(cfg)
     except FetchError as e:
         sys.exit(str(e))
     matches = next_matches(cfg, weather["now"], live="--sample" not in sys.argv)
-    render(cfg, weather, items, matches).save(HERE / "dashboard.png", optimize=True)
+    render(cfg, weather, matches).save(HERE / "dashboard.png", optimize=True)
