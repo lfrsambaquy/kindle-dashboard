@@ -13,4 +13,3 @@ once an hour and publishes it with GitHub Pages, which is public.
 - `WEATHERAPI_KEY` repository secret: weather from WeatherAPI.com. Without it, Open-Meteo is used.
 - Home changes with the hour: today until 11:00, now until 18:00, then tomorrow.
 - Preview with made-up weather: `python3 build.py --sample`, then open `site/index.html`.
-- `fishing/`: a separate phone app for fishing in Rio Grande do Sul, published at `/fishing/`. See `fishing/README.md`.

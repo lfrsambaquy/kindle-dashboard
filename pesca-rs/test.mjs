@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {activeRules, areasAt, coastKm, daysSince, hourIndex, inSeason, km, localDay, sky, turns} from "./app/lib.js";
+import {activeRules, areasAt, around, coastKm, daysSince, hourIndex, inSeason, km, localDay, samePond, sky, turns} from "./app/lib.js";
 
 const read = f => JSON.parse(readFileSync(new URL(`./app/${f}.json`, import.meta.url)));
-const spots = read("spots"), species = read("species"), {rules, areas} = read("rules");
+const ponds = read("ponds"), spots = read("spots"), species = read("species"), {rules, areas} = read("rules");
 const at = town => spots.find(s => s.town === town);
 const titles = (town, day) => activeRules(rules, areasAt([at(town)], at(town)), new Date(day)).map(r => r.title);
 
@@ -13,14 +13,14 @@ assert.ok(coastKm(at("Tramandaí")) < 3 && coastKm(at("Torres")) < 3 && coastKm(
 assert.ok(coastKm(at("Caxias do Sul")) > 100 && coastKm(at("Porto Alegre")) > 60);
 
 // Closed seasons: first and last day, in Brazilian time, and across New Year
-const U = "Closed season: Uruguai basin", L = "Closed season: other RS rivers";
+const U = "Defeso na bacia do Uruguai", L = "Defeso nos demais rios do RS";
 for (const [town, day, title, on] of [
   ["Uruguaiana", "2026-09-30T23:30:00-03:00", U, false], ["Uruguaiana", "2026-10-01T00:30:00-03:00", U, true],
   ["Uruguaiana", "2027-01-31T23:30:00-03:00", U, true], ["Uruguaiana", "2027-02-01T00:30:00-03:00", U, false],
   ["Caxias do Sul", "2026-10-31T23:30:00-03:00", L, false], ["Caxias do Sul", "2026-12-29T12:00:00-03:00", L, true],
   ["Caxias do Sul", "2026-12-29T12:00:00-03:00", U, false], ["Tramandaí", "2026-12-29T12:00:00-03:00", L, false]])
   assert.equal(titles(town, day).includes(title), on, `${title} in ${town} on ${day}`);
-assert.ok(titles("Uruguaiana", "2026-06-01").includes("Dourado: do not catch"), "species rules hold all year");
+assert.ok(titles("Uruguaiana", "2026-06-01").includes("Dourado: não pescar"), "species rules hold all year");
 assert.ok(areasAt(spots, {lat: -28.45, lng: -51.6}).length > 1, "near a divide both rule areas show");
 
 // Seasons, dates, series
@@ -46,8 +46,28 @@ for (const d of ["2026-12-29", "2027-01-07", "2027-01-22", "2027-06-30"]) {
   assert.ok([x.full, x.fresh].every(n => n - new Date(d) > 0 && n - new Date(d) < 29.9 * 864e5), d);
 }
 
+// Places
+const caxias = at("Caxias do Sul");
+assert.equal(around(ponds, caxias, 1).length, 3, "always the three nearest");
+assert.ok(around(ponds, caxias, 50).length >= 8 && around(ponds, caxias, 50).every((x, i, a) => !i || a[i - 1].km <= x.km));
+assert.equal(around(ponds, caxias, 1, 0).length, 0);
+assert.ok(samePond("Pesque Pague Wiest", "Pesqueiro Wiest") && samePond("Pesque e Pague Mützenberg", "Pague e Pesque Mutzenberg"));
+assert.ok(!samePond("Pesque Pague Wiest", "Pesque e Pague") && !samePond("Pesque Pague Stein", "Haupt Pesque Pague"));
+
 // Data files
-assert.ok(spots.every(p => areas[p.rules]) && species.every(f => f.key));
-assert.ok(rules.every(r => (r.areas || []).every(a => areas[a]) && (!r.species || species.some(f => f.sci === r.species))));
-assert.ok(species.filter(f => !f.months).every(f => rules.some(r => r.species === f.sci)), "a fish without a season needs a rule");
+const ids = new Set(species.map(f => f.id)), banned = new Set(rules.map(r => r.fish).filter(Boolean));
+assert.ok(spots.every(p => areas[p.rules] && p.kinds.length) && [...banned].every(id => ids.has(id)));
+assert.ok(rules.every(r => (r.areas || []).every(a => areas[a])));
+assert.equal(new Set(ponds.map(p => p.name + p.town)).size, ponds.length);
+for (const p of ponds) {
+  assert.ok(p.src.length && p.src.every(([, u]) => /^https?:\/\//.test(u)), p.name);
+  assert.ok((p.fish || []).every(id => species.find(f => f.id === id)?.where.includes("pp")), p.name);
+  assert.ok((p.fish || []).filter(id => banned.has(id)).every(id => p.sport?.includes(id)), `${p.name}: a protected fish must be catch and release`);
+  assert.ok(!p.phone || /^\(5[1345]\) (9\d{4}|3\d{3})-\d{4}$/.test(p.phone), p.name);
+  assert.ok(!p.closed || (p.open && p.closed.every(d => d >= 0 && d < 7)), p.name);
+}
+for (const f of species) {
+  assert.ok(f.key && f.eats && f.where.length && (f.native || f.where.join() === "pp"), f.id);
+  assert.ok(banned.has(f.id) || (["natural", "artificial", "ambas"].includes(f.prefer) && f.natural && f.artificial && f.how), f.id);
+}
 console.log("ok");

@@ -43,7 +43,7 @@ export const activeRules = (rules, areas, date) => rules.filter(r =>
 
 export const daysSince = (iso, now) => Math.floor((now - new Date(iso + "T12:00:00-03:00")) / 864e5);
 
-const PHASES = ["New moon", "Waxing crescent", "First quarter", "Waxing gibbous", "Full moon", "Waning gibbous", "Last quarter", "Waning crescent"];
+const PHASES = ["Lua nova", "Crescente", "Quarto crescente", "Crescente gibosa", "Lua cheia", "Minguante gibosa", "Quarto minguante", "Minguante"];
 
 function nextPhase(date, target) {
   const away = t => (Sun.getMoonIllumination(new Date(t)).phase - target + 1.5) % 1 - 0.5;   // -0.5..0.5, 0 at the phase
@@ -86,3 +86,17 @@ export function turns(t, v, min = 0.1) {
 
 /** Index of the hour that contains `now`, or -1 when the forecast does not cover it. Times are Unix seconds. */
 export const hourIndex = (t, now) => t.findIndex(x => x * 1000 <= now && now < (x + 3600) * 1000);
+
+/** Places of one type inside the radius, nearest first; always at least the `least` nearest. */
+export function around(list, p, radius, least = 3) {
+  const all = nearest(list, p, list.length);
+  return all.slice(0, Math.max(least, all.filter(x => x.km <= radius).length));
+}
+
+const WORDS = /[^a-z0-9]+/g, COMMON = /^(pesque|pague|pesqueiro|pesk|camping|centro|lazer|de|do|da|dos|das|e|o)$/;
+const words = s => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().split(WORDS).filter(w => w && !COMMON.test(w));
+/** Same pond under slightly different names, such as "Pesque Pague Wiest" and "Pesqueiro Wiest". */
+export function samePond(a, b) {
+  const x = words(a), y = words(b), [few, many] = x.length < y.length ? [x, y] : [y, x];
+  return few.length > 0 && few.every(w => many.includes(w));
+}

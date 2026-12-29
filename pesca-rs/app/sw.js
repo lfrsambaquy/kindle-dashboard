@@ -1,5 +1,5 @@
 // Newest files when the signal is good; the saved copy after 4 seconds or offline. Only this app's own files.
-const CACHE = "pesca-rs", FILES = ["./", "app.js", "lib.js", "map.js", "style.css", "config.js", "spots.json", "species.json", "rules.json", "weather.json",
+const CACHE = "pesca-rs", FILES = ["./", "app.js", "lib.js", "map.js", "style.css", "ponds.json", "spots.json", "species.json", "rules.json", "weather.json",
   "manifest.json", "icon.png", "vendor/leaflet.js", "vendor/leaflet.css", "vendor/suncalc.js"];
 self.addEventListener("install", e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));

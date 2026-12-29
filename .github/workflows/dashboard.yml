@@ -52,14 +52,6 @@ jobs:
       - run: python3 build.py
         env:
           WEATHERAPI_KEY: ${{ secrets.WEATHERAPI_KEY }}
-      # The fishing app must never stop the Kindle pages from being published.
-      - name: Build the fishing app
-        continue-on-error: true
-        timeout-minutes: 3
-        run: python3 fishing/build.py
-        env:
-          WEATHERAPI_KEY: ${{ secrets.WEATHERAPI_KEY }}
-          GOOGLE_MAPS_KEY: ${{ secrets.GOOGLE_MAPS_KEY }}
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
