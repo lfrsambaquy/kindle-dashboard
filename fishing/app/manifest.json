@@ -1,0 +1,2 @@
+{"name": "Pesca RS", "short_name": "Pesca RS", "start_url": "./", "display": "standalone", "background_color": "#eef2ee", "theme_color": "#0b5d57",
+ "icons": [{"src": "icon.png", "sizes": "512x512", "type": "image/png"}]}
